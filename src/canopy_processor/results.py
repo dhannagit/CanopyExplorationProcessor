@@ -16,7 +16,7 @@ import numpy as np
 from .analysis import MetricResult, build_filter_mask, reduce_signal
 from .config import BaselineConfig, FilterConfig
 from .dxpx import DXPXRun, load_dxpx_laps
-from .exploration import JobRecord, SweepVariable
+from .exploration import JobRecord, SweepValue, SweepVariable
 from .metric import Metric
 
 
@@ -28,7 +28,7 @@ class AnalysisRow:
 	"""One run's sweep-variable coordinates joined to its metric result."""
 
 	run_index: int
-	sweep_values: dict[str, float]
+	sweep_values: dict[str, SweepValue]
 	metric_result: MetricResult
 
 
@@ -57,7 +57,7 @@ class ComparedRow:
 class GridPoint:
 	"""One deduplicated sweep coordinate, with the run(s) that produced it."""
 
-	sweep_values: dict[str, float]
+	sweep_values: dict[str, SweepValue]
 	metric_result: MetricResult
 	run_indices: tuple[int, ...]
 
@@ -100,7 +100,7 @@ def join_sweep_variables(
 	rows: list[AnalysisRow] = []
 	for run, result in zip(run_list, result_list):
 		index = run_index(run)
-		sweep_values: dict[str, float] = {}
+		sweep_values: dict[str, SweepValue] = {}
 		for variable in variable_list:
 			if index >= len(variable.values):
 				raise ValueError(
@@ -146,14 +146,14 @@ def build_grid(
 
 	paths = list(variable_paths) if variable_paths is not None else sorted(row_list[0].sweep_values)
 
-	groups: dict[tuple[float, ...], list[AnalysisRow]] = {}
+	groups: dict[tuple[SweepValue, ...], list[AnalysisRow]] = {}
 	incomplete: list[AnalysisRow] = []
 	for row in row_list:
 		missing = [path for path in paths if path not in row.sweep_values]
 		if missing:
 			raise ValueError(f"Run {row.run_index} is missing sweep variables: {missing}")
 		coordinate = tuple(row.sweep_values[path] for path in paths)
-		if any(np.isnan(value) for value in coordinate):
+		if any(isinstance(value, (float, np.floating)) and np.isnan(value) for value in coordinate):
 			incomplete.append(row)
 			continue
 		groups.setdefault(coordinate, []).append(row)

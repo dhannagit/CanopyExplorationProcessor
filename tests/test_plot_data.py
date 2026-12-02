@@ -16,7 +16,7 @@ from canopy_processor import (
 from canopy_processor.plot_data import FacetedHeatmapData, build_plot_data, resolve_plot
 
 
-def _row(index: int, x: float, y: float, value: float, facet: float = 0.0) -> AnalysisRow:
+def _row(index: int, x: float | str, y: float | str, value: float, facet: float = 0.0) -> AnalysisRow:
 	return AnalysisRow(
 		run_index=index,
 		sweep_values={"x": x, "y": y, "facet": facet},
@@ -37,6 +37,14 @@ def test_build_line_data_sorts_by_x() -> None:
 	np.testing.assert_array_equal(result.y_values, [10.0, 20.0])
 
 
+def test_build_line_data_preserves_categorical_x_order() -> None:
+	grid = _grid(_row(0, "Track B", "Car A", 2.0), _row(1, "Track A", "Car B", 1.0))
+	result = build_line_data(grid.points, "x")
+
+	assert result.x_values.tolist() == ["Track B", "Track A"]
+	np.testing.assert_array_equal(result.y_values, [2.0, 1.0])
+
+
 def test_build_heatmap_data_uses_y_rows_and_x_columns() -> None:
 	grid = _grid(
 		_row(0, 2.0, 10.0, 210.0),
@@ -49,6 +57,18 @@ def test_build_heatmap_data_uses_y_rows_and_x_columns() -> None:
 	np.testing.assert_array_equal(result.x_values, [1.0, 2.0])
 	np.testing.assert_array_equal(result.y_values, [10.0, 20.0])
 	np.testing.assert_allclose(result.values, [[110.0, 210.0], [120.0, np.nan]], equal_nan=True)
+
+
+def test_build_heatmap_data_supports_categorical_axes() -> None:
+	grid = _grid(
+		_row(0, "Track B", "Car A", 1.0),
+		_row(1, "Track A", "Car B", 2.0),
+	)
+	result = build_heatmap_data(grid.points, "x", "y")
+
+	assert result.x_values.tolist() == ["Track B", "Track A"]
+	assert result.y_values.tolist() == ["Car A", "Car B"]
+	np.testing.assert_allclose(result.values, [[1.0, np.nan], [np.nan, 2.0]], equal_nan=True)
 
 
 def test_faceted_heatmap_groups_remaining_dimension() -> None:

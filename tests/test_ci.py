@@ -121,6 +121,7 @@ def test_pipeline_is_opt_in_protected_and_artifact_only():
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows CI driver")
 def test_ci_helpers_validate_tags_test_selection_and_checksums(tmp_path):
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)  # os.environ keys are upper-case on Windows; pwsh 7 paths break PowerShell 5.1
     environment["CANOPY_CI_SCRIPT"] = str(ROOT / "ci" / "run.ps1")
     environment["CANOPY_CI_TEMP"] = str(tmp_path)
     script = r"""
@@ -178,6 +179,7 @@ exit 0
 )
 def test_signing_requires_valid_approved_timestamped_signature(tmp_path, status, matching_signer, timestamp, accepted):
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)
     environment["CANOPY_SIGNING_WRAPPER"] = str(ROOT / "ci" / "sign_artifact.ps1")
     environment["CANOPY_SIGNER_THUMBPRINT"] = "a" * 40
     environment["TEST_SIGNATURE_STATUS"] = status
@@ -217,6 +219,7 @@ exit 0
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows release builder")
 def test_required_signing_stops_before_build_without_company_adapter():
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)
     environment.pop("CANOPY_SIGNING_SCRIPT", None)
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",

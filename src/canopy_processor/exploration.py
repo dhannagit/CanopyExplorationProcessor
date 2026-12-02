@@ -13,6 +13,9 @@ import numpy as np
 from .dxpx import load_dxpx, run_index_from_path
 
 
+SweepValue = float | str
+
+
 @dataclass(frozen=True)
 class JobRecord:
     """Metadata for one numbered Canopy simulation job folder."""
@@ -31,7 +34,7 @@ class SweepVariable:
 
     path: str
     units: str | None
-    values: tuple[float, ...]
+    values: tuple[SweepValue, ...]
 
 
 @dataclass(frozen=True)
@@ -40,7 +43,7 @@ class ExplorationDefinition:
 
     design_name: str | None
     variables: tuple[SweepVariable, ...]
-    coordinates: tuple[tuple[float, ...], ...]
+    coordinates: tuple[tuple[SweepValue, ...], ...]
     job_names: tuple[str, ...]
 
 
@@ -65,13 +68,13 @@ def load_exploration_definition(raw_directory: str | Path) -> ExplorationDefinit
     for column_index, row in enumerate(metadata):
         path = row.get("fullName") or row.get("inputName") or ""
         if column_index < len(input_names):
-            values = tuple(float(item[input_names[column_index]]) for item in input_rows)
+            values = tuple(_parse_sweep_value(item[input_names[column_index]]) for item in input_rows)
         else:
             values = ()
         variables.append(SweepVariable(path=path, units=row.get("units") or None, values=values))
 
     coordinates = tuple(
-        tuple(float(value) for value in _coordinate_values(coordinate))
+        tuple(_parse_sweep_value(value) for value in _coordinate_values(coordinate))
         for coordinate in exploration_map.get("coordinates", [])
     )
     return ExplorationDefinition(
@@ -92,16 +95,16 @@ def discover_job_variables(raw_directory: str | Path) -> tuple[SweepVariable, ..
     directory = Path(raw_directory)
     records = load_job_records(directory)
     run_count = max((record.index for record in records), default=-1) + 1
-    by_path: dict[str, list[float]] = {}
+    by_path: dict[str, list[SweepValue]] = {}
     for record in records:
         if record.is_post_processor:
             continue
         for change in record.changes:
             path = str(change.get("path", ""))
             value = change.get("value")
-            if path and isinstance(value, (int, float)) and not isinstance(value, bool):
+            if path and _is_sweep_value(value):
                 values = by_path.setdefault(path, [float("nan")] * run_count)
-                values[record.index] = float(value)
+                values[record.index] = _parse_sweep_value(value)
 
     return tuple(
         SweepVariable(path=path, units=None, values=tuple(values))
@@ -110,7 +113,7 @@ def discover_job_variables(raw_directory: str | Path) -> tuple[SweepVariable, ..
 
 
 def discover_dxpx_variables(dxpx_directory: str | Path) -> tuple[SweepVariable, ...]:
-    """Discover numeric sweep variables from each run's DXPX Header.changes cell."""
+    """Discover numeric and categorical sweep variables from DXPX Header.changes."""
 
     files = [
         path for path in Path(dxpx_directory).rglob("*")
@@ -128,7 +131,7 @@ def discover_dxpx_variables(dxpx_directory: str | Path) -> tuple[SweepVariable, 
         return ()
 
     run_count = max(run.run_index for run in runs) + 1
-    by_path: dict[str, list[float]] = {}
+    by_path: dict[str, list[SweepValue]] = {}
     for run in runs:
         changes = run.header.get("changes")
         if isinstance(changes, np.ndarray):
@@ -142,13 +145,9 @@ def discover_dxpx_variables(dxpx_directory: str | Path) -> tuple[SweepVariable, 
                 continue
             path = str(change.get("path", ""))
             value = change.get("value")
-            if (
-                path
-                and isinstance(value, (int, float, np.number))
-                and not isinstance(value, (bool, np.bool_))
-            ):
+            if path and _is_sweep_value(value):
                 values = by_path.setdefault(path, [float("nan")] * run_count)
-                values[run.run_index] = float(value)
+                values[run.run_index] = _parse_sweep_value(value)
 
     return tuple(
         SweepVariable(path=path, units=None, values=tuple(values))
@@ -207,3 +206,21 @@ def _coordinate_values(value: Any) -> list[Any]:
     for item in value:
         values.extend(_coordinate_values(item))
     return values
+
+
+def _is_sweep_value(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float, np.number, str, np.str_))
+        and not isinstance(value, (bool, np.bool_))
+        and (not isinstance(value, (str, np.str_)) or bool(value.strip()))
+    )
+
+
+def _parse_sweep_value(value: Any) -> SweepValue:
+    if isinstance(value, (int, float, np.number)) and not isinstance(value, (bool, np.bool_)):
+        return float(value)
+    text = str(value).strip()
+    try:
+        return float(text)
+    except ValueError:
+        return text

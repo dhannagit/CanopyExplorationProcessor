@@ -143,6 +143,11 @@ test_windows:
   needs:
     - job: runner_preflight
       artifacts: false
+  rules:
+    # Release tags must point at a main commit whose pipeline already ran these tests.
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+      when: never
+    - when: on_success
   script:
     - powershell.exe -NoProfile -NonInteractive -File .\ci\run.ps1 -Phase Test
   artifacts:
@@ -158,6 +163,9 @@ package_windows:
   stage: package
   needs:
     - job: test_windows
+      artifacts: false
+      optional: true
+    - job: runner_preflight
       artifacts: false
   script:
     - powershell.exe -NoProfile -NonInteractive -File .\ci\run.ps1 -Phase Package

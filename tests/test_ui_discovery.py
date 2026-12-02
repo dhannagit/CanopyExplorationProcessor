@@ -104,6 +104,7 @@ def test_python_converter_discovers_header_changes(monkeypatch, tmp_path: Path) 
 			"changes": np.array([
 				{"path": "setup.front.pressure", "value": pressure},
 				{"path": "setup.enabled", "value": True},
+				{"path": "setup.track", "value": f"Track {run_number}"},
 			], dtype=object),
 		}, {})
 
@@ -115,4 +116,5 @@ def test_python_converter_discovers_header_changes(monkeypatch, tmp_path: Path) 
 	assert result.raw_directory is None
 	assert [(variable.path, variable.values) for variable in result.variables] == [
 		("setup.front.pressure", (1.8, 1.9)),
+		("setup.track", ("Track 1", "Track 2")),
 	]

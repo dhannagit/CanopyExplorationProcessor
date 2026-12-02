@@ -76,6 +76,10 @@ QProgressBar::chunk { background: #20a8bd; }
 """
 
 
+def _format_sweep_value(value: float | str) -> str:
+	return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+
+
 class ConverterToggle(QAbstractButton):
 	"""Compact animated selector for MATLAB and Python converters."""
 
@@ -951,7 +955,7 @@ class MainWindow(QMainWindow):
 			role.currentIndexChanged.connect(self._document_changed)
 		if not result.variables:
 			self.variable_list.setRowCount(1)
-			self.variable_list.setItem(0, 0, QTableWidgetItem("No numeric sweep variables found"))
+			self.variable_list.setItem(0, 0, QTableWidgetItem("No sweep variables found"))
 		self.confirm_button.setEnabled(
 			bool(result.variables) and result.dxpx_directory is not None
 			and (result.converter == "python" or result.raw_directory is not None)
@@ -1428,7 +1432,7 @@ class MainWindow(QMainWindow):
 			row = compared.row
 			for column, path in enumerate(paths):
 				self.comparison_table.setItem(
-					row_index, column, QTableWidgetItem(f"{row.sweep_values[path]:g}")
+					row_index, column, QTableWidgetItem(_format_sweep_value(row.sweep_values[path]))
 				)
 			self.comparison_table.setItem(row_index, len(paths), QTableWidgetItem(str(row.run_index)))
 			self.comparison_table.setItem(
@@ -1447,7 +1451,7 @@ class MainWindow(QMainWindow):
 		self.results_table.setRowCount(len(output.rows))
 		for row_index, row in enumerate(output.rows):
 			for column, path in enumerate(paths):
-				self.results_table.setItem(row_index, column, QTableWidgetItem(f"{row.sweep_values[path]:g}"))
+				self.results_table.setItem(row_index, column, QTableWidgetItem(_format_sweep_value(row.sweep_values[path])))
 			self.results_table.setItem(row_index, len(paths), QTableWidgetItem(str(row.run_index)))
 			self.results_table.setItem(row_index, len(paths) + 1, QTableWidgetItem(f"{row.metric_result.value:.6g}"))
 			self.results_table.setItem(row_index, len(paths) + 2, QTableWidgetItem(str(row.metric_result.selected_samples)))

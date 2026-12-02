@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -104,6 +105,11 @@ def test_pipeline_is_opt_in_protected_and_artifact_only():
         "job": "nsis_smoke", "artifacts": False, "optional": True
     }
     assert pipeline["package_windows"]["needs"][0]["job"] == "test_windows"
+    assert pipeline["package_windows"]["needs"][0]["optional"] is True
+    assert pipeline["package_windows"]["needs"][1]["job"] == "runner_preflight"
+    assert pipeline["test_windows"]["rules"][0]["when"] == "never"
+    assert "CI_COMMIT_TAG" in pipeline["test_windows"]["rules"][0]["if"]
+    assert pipeline["test_windows"]["rules"][1] == {"when": "on_success"}
     assert pipeline["package_windows"]["artifacts"]["paths"] == ["dist/releases/"]
     assert pipeline["test_windows"]["artifacts"]["reports"]["junit"] == "reports/junit.xml"
     for job in pipeline.values():
@@ -121,6 +127,7 @@ def test_pipeline_is_opt_in_protected_and_artifact_only():
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows CI driver")
 def test_ci_helpers_validate_tags_test_selection_and_checksums(tmp_path):
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)  # os.environ keys are upper-case on Windows; pwsh 7 paths break PowerShell 5.1
     environment["CANOPY_CI_SCRIPT"] = str(ROOT / "ci" / "run.ps1")
     environment["CANOPY_CI_TEMP"] = str(tmp_path)
     script = r"""
@@ -170,6 +177,49 @@ exit 0
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows CI driver")
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_release_tag_must_be_on_default_branch(tmp_path):
+    def git(directory, *arguments):
+        return subprocess.run(
+            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.com", *arguments],
+            cwd=directory, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-b", "main")
+    git(origin, "commit", "--allow-empty", "-m", "merged")
+    merged = git(origin, "rev-parse", "HEAD")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", str(origin), str(clone))
+    git(clone, "switch", "-c", "feature")
+    git(clone, "commit", "--allow-empty", "-m", "unmerged")
+    unmerged = git(clone, "rev-parse", "HEAD")
+
+    environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)
+    environment["CANOPY_CI_SCRIPT"] = str(ROOT / "ci" / "run.ps1")
+    environment["TEST_REPOSITORY"] = str(clone)
+    environment["TEST_MERGED"] = merged
+    environment["TEST_UNMERGED"] = unmerged
+    script = r"""
+. $env:CANOPY_CI_SCRIPT
+Set-Location $env:TEST_REPOSITORY
+Test-TaggedCommitOnDefaultBranch 'v0.1.0' $env:TEST_MERGED 'main'
+Test-TaggedCommitOnDefaultBranch '' $env:TEST_UNMERGED 'main'
+try { Test-TaggedCommitOnDefaultBranch 'v0.1.0' $env:TEST_UNMERGED 'main'; throw 'Unmerged tag accepted' } catch {
+    if ($_.Exception.Message -notmatch 'already merged into the default branch') { throw }
+}
+exit 0
+"""
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        env=environment, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Authenticode validation")
 @pytest.mark.parametrize(
     "status,matching_signer,timestamp,accepted",
@@ -178,6 +228,7 @@ exit 0
 )
 def test_signing_requires_valid_approved_timestamped_signature(tmp_path, status, matching_signer, timestamp, accepted):
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)
     environment["CANOPY_SIGNING_WRAPPER"] = str(ROOT / "ci" / "sign_artifact.ps1")
     environment["CANOPY_SIGNER_THUMBPRINT"] = "a" * 40
     environment["TEST_SIGNATURE_STATUS"] = status
@@ -217,6 +268,7 @@ exit 0
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows release builder")
 def test_required_signing_stops_before_build_without_company_adapter():
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)
     environment.pop("CANOPY_SIGNING_SCRIPT", None)
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",

@@ -66,6 +66,20 @@ def test_load_star_exploration_metadata(tmp_path: Path) -> None:
     assert len(definition.coordinates) == 3
 
 
+def test_load_exploration_metadata_preserves_categorical_values(tmp_path: Path) -> None:
+    raw_directory = _write_exploration(
+        tmp_path / "categorical-study",
+        design_name="Star",
+        variables=(("track", ""),),
+        values=(("Track A",), ("Track B",)),
+        coordinates=[["Track A"], ["Track B"]],
+    )
+    definition = load_exploration_definition(raw_directory)
+
+    assert definition.variables[0].values == ("Track A", "Track B")
+    assert definition.coordinates == (("Track A",), ("Track B",))
+
+
 def test_discover_variables_from_job_documents(tmp_path: Path) -> None:
     _write_job(tmp_path, 0, "Sweep 0", [{"path": "setup.front.pressure", "value": 1.8}])
     _write_job(tmp_path, 1, "Sweep 1", [{"path": "setup.front.pressure", "value": 1.9}])

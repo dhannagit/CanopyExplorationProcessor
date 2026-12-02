@@ -24,7 +24,7 @@ from canopy_processor import (
 )
 
 
-def _row(index: int, x: float, y: float, value: float, facet: float = 0.0) -> AnalysisRow:
+def _row(index: int, x: float | str, y: float | str, value: float, facet: float = 0.0) -> AnalysisRow:
 	return AnalysisRow(
 		run_index=index,
 		sweep_values={"x": x, "y": y, "facet": facet},
@@ -46,6 +46,49 @@ def test_render_line_returns_labeled_figure() -> None:
 
 	assert figure.axes[0].get_xlabel() == "x"
 	assert figure.axes[0].get_ylabel() == "grip"
+
+
+def test_render_categorical_line_rotates_x_tick_labels() -> None:
+	grid = build_grid([_row(0, "Track B", "Car A", 2.0), _row(1, "Track A", "Car B", 1.0)])
+	figure = render_line(build_line_data(grid.points, "x"))
+	FigureCanvasAgg(figure).draw()
+
+	labels = figure.axes[0].get_xticklabels()
+	assert [label.get_text() for label in labels] == ["Track B", "Track A"]
+	assert all(label.get_rotation() == 45 for label in labels)
+
+
+@pytest.mark.parametrize("kind", ["line", "scatter", "heatmap"])
+def test_dense_categorical_ticks_all_remain_labeled(kind: str) -> None:
+	labels = [f"Detailed category value {index}" for index in range(17)]
+	rows = [
+		AnalysisRow(index, {"category": label, "y": label}, MetricResult("grip", float(index), "mean", 10, 10))
+		for index, label in enumerate(labels)
+	]
+	grid = build_grid(rows)
+	if kind == "heatmap":
+		figure = render_heatmap(build_heatmap_data(grid.points, "category", "y"))
+	else:
+		figure = render_line(build_line_data(grid.points, "category"), scatter=kind == "scatter")
+	canvas = FigureCanvasAgg(figure)
+	for width, height in ((6.4, 4.8), (12, 8), (6.4, 4.8)):
+		figure.set_size_inches(width, height)
+		canvas.draw()
+		ticks = figure.axes[0].get_xticklabels()
+		assert [tick.get_text() for tick in ticks] == labels
+		assert all(tick.get_visible() and tick.get_rotation() == 45 for tick in ticks)
+		if kind == "heatmap":
+			assert [tick.get_text() for tick in figure.axes[0].get_yticklabels()] == labels
+
+
+def test_render_categorical_heatmap_labels_both_axes() -> None:
+	grid = build_grid([_row(0, "Track B", "Car A", 1.0), _row(1, "Track A", "Car B", 2.0)])
+	figure = render_heatmap(build_heatmap_data(grid.points, "x", "y"))
+	FigureCanvasAgg(figure).draw()
+
+	assert [label.get_text() for label in figure.axes[0].get_xticklabels()] == ["Track B", "Track A"]
+	assert [label.get_text() for label in figure.axes[0].get_yticklabels()] == ["Car A", "Car B"]
+	assert all(label.get_rotation() == 45 for label in figure.axes[0].get_xticklabels())
 
 
 def test_render_heatmap_returns_colorbar_axis() -> None:

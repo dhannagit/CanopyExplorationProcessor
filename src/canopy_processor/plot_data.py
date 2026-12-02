@@ -43,7 +43,7 @@ class FacetedHeatmapData:
 
 	base: HeatmapPlotData
 	facet_variables: tuple[str, ...]
-	facets: dict[tuple[float, ...], HeatmapPlotData]
+	facets: dict[tuple[float | str, ...], HeatmapPlotData]
 
 
 @dataclass(frozen=True)
@@ -112,11 +112,13 @@ def build_line_data(points: Iterable[GridPoint], x_variable: str | None) -> Line
 	if not point_list:
 		raise ValueError("Cannot build line data from an empty grid")
 	metric_name = _metric_name(point_list)
-	ordered = sorted(point_list, key=lambda point: point.sweep_values[variable])
+	values = [point.sweep_values[variable] for point in point_list]
+	ordered = sorted(point_list, key=lambda point: point.sweep_values[variable]) if _is_numeric_values(values) else point_list
+	x_values = [point.sweep_values[variable] for point in ordered]
 	return LinePlotData(
 		x_variable=variable,
 		y_label=metric_name,
-		x_values=np.asarray([point.sweep_values[variable] for point in ordered], dtype=float),
+		x_values=np.asarray(x_values, dtype=float if _is_numeric_values(x_values) else object),
 		y_values=np.asarray([point.metric_result.value for point in ordered], dtype=float),
 	)
 
@@ -136,12 +138,14 @@ def build_heatmap_data(
 	if not point_list:
 		raise ValueError("Cannot build heatmap data from an empty grid")
 
-	x_values = np.array(sorted({point.sweep_values[x_name] for point in point_list}), dtype=float)
-	y_values = np.array(sorted({point.sweep_values[y_name] for point in point_list}), dtype=float)
+	x_values = _ordered_axis_values([point.sweep_values[x_name] for point in point_list])
+	y_values = _ordered_axis_values([point.sweep_values[y_name] for point in point_list])
 	value_matrix = np.full((len(y_values), len(x_values)), np.nan)
+	x_indices = {value: index for index, value in enumerate(x_values)}
+	y_indices = {value: index for index, value in enumerate(y_values)}
 	for point in point_list:
-		x_index = np.searchsorted(x_values, point.sweep_values[x_name])
-		y_index = np.searchsorted(y_values, point.sweep_values[y_name])
+		x_index = x_indices[point.sweep_values[x_name]]
+		y_index = y_indices[point.sweep_values[y_name]]
 		value_matrix[y_index, x_index] = point.metric_result.value
 
 	return HeatmapPlotData(
@@ -170,7 +174,7 @@ def build_faceted_heatmap_data(
 		if facet in {x_variable, y_variable}:
 			raise ValueError("Facet variables must differ from heatmap axes")
 
-	groups: dict[tuple[float, ...], list[GridPoint]] = {}
+	groups: dict[tuple[float | str, ...], list[GridPoint]] = {}
 	for point in point_list:
 		key = tuple(point.sweep_values[facet] for facet in facets)
 		groups.setdefault(key, []).append(point)
@@ -178,7 +182,7 @@ def build_faceted_heatmap_data(
 	base = build_heatmap_data(point_list, x_variable, y_variable)
 	facet_data = {
 		key: build_heatmap_data(group, x_variable, y_variable)
-		for key, group in sorted(groups.items())
+		for key, group in groups.items()
 	}
 	return FacetedHeatmapData(base=base, facet_variables=facets, facets=facet_data)
 
@@ -218,3 +222,14 @@ def _metric_name(points: list[GridPoint]) -> str:
 	if len(names) != 1:
 		raise ValueError(f"Plot data contains multiple metrics: {names}")
 	return next(iter(names))
+
+
+def _is_numeric_values(values: list[float | str]) -> bool:
+	return all(isinstance(value, (int, float, np.number)) for value in values)
+
+
+def _ordered_axis_values(values: list[float | str]) -> np.ndarray:
+	unique = list(dict.fromkeys(values))
+	if _is_numeric_values(unique):
+		unique.sort()
+	return np.asarray(unique, dtype=float if _is_numeric_values(unique) else object)

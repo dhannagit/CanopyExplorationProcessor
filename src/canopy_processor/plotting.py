@@ -58,6 +58,12 @@ class ReadablePlotLayout(TightLayoutEngine):
 		]
 		if not labels:
 			return
+		if getattr(axis, "_categorical_x_ticks", False):
+			for label in labels:
+				label.set_rotation(45)
+				label.set_horizontalalignment("right")
+				label.set_rotation_mode("anchor")
+			return
 		chosen_angle = 0
 		for angle in (0, 45, 90):
 			for label in labels:
@@ -107,7 +113,10 @@ def render_line(data: LinePlotData, *, scatter: bool = False) -> Figure:
 	axis.set_xlabel(data.x_variable)
 	axis.set_ylabel(data.y_label)
 	axis.set_title(data.y_label)
-	axis.xaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
+	if _is_categorical(data.x_values):
+		axis._categorical_x_ticks = True
+	else:
+		axis.xaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
 	axis.grid(True, alpha=0.3)
 	_finish_layout(figure)
 	return figure
@@ -126,10 +135,7 @@ def render_heatmap(data: HeatmapPlotData, *, annotate: bool = True) -> Figure:
 		extent=_heatmap_extent(data),
 		cmap="jet",
 	)
-	axis.set_xticks(data.x_values)
-	axis.set_yticks(data.y_values)
-	axis.xaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
-	axis.yaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
+	_set_heatmap_ticks(axis, data)
 	if annotate:
 		_annotate_heatmap(axis, data)
 	axis.set_xlabel(data.x_variable)
@@ -158,13 +164,10 @@ def render_faceted_heatmap(data: FacetedHeatmapData, *, annotate: bool = True) -
 			extent=_heatmap_extent(facet),
 			cmap="jet",
 		)
-		axis.set_xticks(facet.x_values)
-		axis.set_yticks(facet.y_values)
-		axis.xaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
-		axis.yaxis.set_major_formatter(FuncFormatter(_full_precision_tick))
+		_set_heatmap_ticks(axis, facet)
 		if annotate:
 			_annotate_heatmap(axis, facet)
-		label = " | ".join(f"{name}={_full_precision_tick(value)}" for name, value in zip(data.facet_variables, key))
+		label = " | ".join(f"{name}={_format_sweep_value(value)}" for name, value in zip(data.facet_variables, key))
 		axis.set_title(label)
 		axis.set_xlabel(facet.x_variable)
 		axis.set_ylabel(facet.y_variable)
@@ -247,8 +250,8 @@ def render_plot_data(
 def _heatmap_extent(data: HeatmapPlotData) -> tuple[float, float, float, float]:
 	"""Give imshow cells bounds halfway between adjacent sweep levels."""
 
-	x_min, x_max = _cell_edges(data.x_values)
-	y_min, y_max = _cell_edges(data.y_values)
+	x_min, x_max = _cell_edges(_heatmap_centers(data.x_values))
+	y_min, y_max = _cell_edges(_heatmap_centers(data.y_values))
 	return (
 		x_min,
 		x_max,
@@ -270,8 +273,8 @@ def _cell_edges(values: np.ndarray) -> tuple[float, float]:
 def _annotate_heatmap(axis: Any, data: HeatmapPlotData) -> None:
 	"""Place each available cell value at its sweep-coordinate center."""
 
-	for row_index, y_value in enumerate(data.y_values):
-		for column_index, x_value in enumerate(data.x_values):
+	for row_index, y_value in enumerate(_heatmap_centers(data.y_values)):
+		for column_index, x_value in enumerate(_heatmap_centers(data.x_values)):
 			value = data.values[row_index, column_index]
 			if not np.isnan(value):
 				axis.text(
@@ -282,6 +285,30 @@ def _annotate_heatmap(axis: Any, data: HeatmapPlotData) -> None:
 					va="center",
 					color="white",
 				)
+
+
+def _is_categorical(values: np.ndarray) -> bool:
+	return values.dtype.kind in {"U", "S", "O"} and all(isinstance(value, str) for value in values)
+
+
+def _heatmap_centers(values: np.ndarray) -> np.ndarray:
+	return np.arange(len(values), dtype=float) if _is_categorical(values) else values
+
+
+def _set_heatmap_ticks(axis: Any, data: HeatmapPlotData) -> None:
+	for dimension, values in (("x", data.x_values), ("y", data.y_values)):
+		if _is_categorical(values):
+			positions = np.arange(len(values))
+			getattr(axis, f"set_{dimension}ticks")(positions, [str(value) for value in values])
+			if dimension == "x":
+				axis._categorical_x_ticks = True
+		else:
+			getattr(axis, f"set_{dimension}ticks")(values)
+			getattr(axis, f"{dimension}axis").set_major_formatter(FuncFormatter(_full_precision_tick))
+
+
+def _format_sweep_value(value: float | str) -> str:
+	return _full_precision_tick(value) if isinstance(value, (int, float, np.number)) else str(value)
 
 
 def _make_subplots(rows: int, columns: int) -> tuple[Figure, Any]:

@@ -57,7 +57,7 @@ def discover_dataset(
 		else:
 			variables = discover_dxpx_variables(dxpx_directory)
 			if not variables:
-				diagnostics.append("No numeric sweep variables were found in DXPX Header.changes")
+				diagnostics.append("No sweep variables were found in DXPX Header.changes")
 		return DiscoveryResult(
 			root=root_path,
 			dxpx_directory=dxpx_directory,
@@ -97,7 +97,7 @@ def discover_dataset(
 			except (FileNotFoundError, ValueError) as fallback_error:
 				diagnostics.append(f"Job-variable discovery failed: {fallback_error}")
 		if not variables:
-			diagnostics.append("No numeric sweep variables were discovered")
+			diagnostics.append("No sweep variables were discovered")
 
 	return DiscoveryResult(
 		root=root_path,

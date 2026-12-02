@@ -12,6 +12,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows deploym
 
 def run_powershell(tmp_path: Path, body: str):
     environment = os.environ.copy()
+    environment.pop("PSMODULEPATH", None)  # os.environ keys are upper-case on Windows; pwsh 7 paths break PowerShell 5.1
     environment["LOCALAPPDATA"] = str(tmp_path / "user")
     environment["CANOPY_TEST_ROOT"] = str(tmp_path / "installation with spaces \u00e9")
     environment["CANOPY_TEST_SCRIPT"] = str(SCRIPT)

@@ -26,6 +26,21 @@ function Test-ProductionPolicy([string]$Kind, [string]$Tag, [string]$Protected, 
     return $SigningPolicy -eq 'required'
 }
 
+function Test-TaggedCommitOnDefaultBranch([string]$Tag, [string]$Commit, [string]$DefaultBranch, [string]$Remote = 'origin') {
+    if (-not $Tag) { return }
+    # Native stderr (git progress) must not become a terminating error under the caller's Stop preference.
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+        throw 'git is required to verify that the release tag is on the default branch'
+    }
+    git fetch --quiet --depth=1000 $Remote $DefaultBranch 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not fetch $DefaultBranch to verify the release tag" }
+    git merge-base --is-ancestor $Commit FETCH_HEAD 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Release tag $Tag must point at a commit already merged into the default branch ($DefaultBranch)"
+    }
+}
+
 function Get-TestArguments {
     return @('-m', 'pytest', '-m', 'not local_data')
 }
@@ -204,6 +219,9 @@ try {
     $version = (& $python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])").Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the project version' }
     Test-ReleaseVersion $version $env:CI_COMMIT_TAG
+    if ($Phase -eq 'Preflight') {
+        Test-TaggedCommitOnDefaultBranch $env:CI_COMMIT_TAG $env:CI_COMMIT_SHA $env:CI_DEFAULT_BRANCH
+    }
     $buildKind = $env:CANOPY_BUILD_KIND
     if ($env:CI -eq 'true' -and $env:CI_ENVIRONMENT_TIER -eq 'production') { $buildKind = 'production' }
     $signRelease = Test-ProductionPolicy $buildKind $env:CI_COMMIT_TAG $env:CI_COMMIT_REF_PROTECTED $env:CANOPY_RELEASE_APPROVED $env:CANOPY_SIGNING_POLICY

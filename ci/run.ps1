@@ -33,11 +33,19 @@ function Test-TaggedCommitOnDefaultBranch([string]$Tag, [string]$Commit, [string
     if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
         throw 'git is required to verify that the release tag is on the default branch'
     }
-    git fetch --quiet --depth=1000 $Remote $DefaultBranch 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not fetch $DefaultBranch to verify the release tag" }
-    git merge-base --is-ancestor $Commit FETCH_HEAD 2>&1 | Out-Null
+    # The runner's helper container creates the clone as another user, which git treats as unsafe.
+    $safeDirectory = (Get-Location).Path -replace '\\', '/'
+    $fetchOutput = git -c "safe.directory=$safeDirectory" fetch --quiet --depth=1000 $Remote $DefaultBranch 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
+        # CI_REPOSITORY_URL embeds the job token, which GitLab masks in job logs.
+        throw "Could not fetch $DefaultBranch to verify the release tag: $($fetchOutput.Trim())"
+    }
+    $ancestorOutput = git -c "safe.directory=$safeDirectory" merge-base --is-ancestor $Commit FETCH_HEAD 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 1) {
         throw "Release tag $Tag must point at a commit already merged into the default branch ($DefaultBranch)"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not compare the release tag with $DefaultBranch (shallow history?): $($ancestorOutput.Trim())"
     }
 }
 
@@ -220,7 +228,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the project version' }
     Test-ReleaseVersion $version $env:CI_COMMIT_TAG
     if ($Phase -eq 'Preflight') {
-        Test-TaggedCommitOnDefaultBranch $env:CI_COMMIT_TAG $env:CI_COMMIT_SHA $env:CI_DEFAULT_BRANCH
+        $remote = if ($env:CI_REPOSITORY_URL) { $env:CI_REPOSITORY_URL } else { 'origin' }
+        Test-TaggedCommitOnDefaultBranch $env:CI_COMMIT_TAG $env:CI_COMMIT_SHA $env:CI_DEFAULT_BRANCH $remote
     }
     $buildKind = $env:CANOPY_BUILD_KIND
     if ($env:CI -eq 'true' -and $env:CI_ENVIRONMENT_TIER -eq 'production') { $buildKind = 'production' }

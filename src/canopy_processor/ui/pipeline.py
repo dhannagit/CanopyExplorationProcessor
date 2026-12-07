@@ -63,7 +63,13 @@ def analyze_loaded_dataset(
 		raise ValueError("Select at least one sweep variable before analysis")
 	if progress:
 		progress("Reducing metric values", 1, 3)
-	results = analyze_runs(loaded.runs, loaded.metrics[metric_name], config.filters)
+	statistics = config.plot.statistics
+	results = analyze_runs(
+		loaded.runs,
+		loaded.metrics[metric_name],
+		config.filters,
+		methods=statistics,
+	)
 	if progress:
 		progress("Joining sweep coordinates", 2, 3)
 	rows = join_sweep_variables(loaded.runs, results, variables)
@@ -96,6 +102,7 @@ def analyze_loaded_dataset(
 			baseline_laps,
 			loaded.metrics[metric_name],
 			config.filters,
+			methods=statistics,
 		)
 		compared_rows = tuple(
 			compare_rows_to_baseline(rows, baseline, config.baseline.delta_mode)

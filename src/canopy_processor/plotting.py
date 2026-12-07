@@ -13,6 +13,7 @@ from matplotlib.ticker import FuncFormatter
 from .config import FilterConfig
 
 from .plot_data import (
+	BarPlotData,
 	FacetedHeatmapData,
 	HeatmapPlotData,
 	LinePlotData,
@@ -106,13 +107,18 @@ def render_line(data: LinePlotData, *, scatter: bool = False) -> Figure:
 
 	figure = Figure()
 	axis = figure.subplots()
-	if scatter:
-		axis.scatter(data.x_values, data.y_values)
-	else:
-		axis.plot(data.x_values, data.y_values, marker="o")
+	series = data.series or {"mean": data.y_values}
+	for statistic, values in series.items():
+		label = _statistic_label(statistic)
+		if scatter:
+			axis.scatter(data.x_values, values, label=label)
+		else:
+			axis.plot(data.x_values, values, marker="o", label=label)
 	axis.set_xlabel(data.x_variable)
 	axis.set_ylabel(data.y_label)
-	axis.set_title(data.y_label)
+	axis.set_title(_metric_statistic_title(data.y_label, tuple(series)))
+	if len(series) > 1:
+		axis.legend()
 	if _is_categorical(data.x_values):
 		axis._categorical_x_ticks = True
 	else:
@@ -140,8 +146,8 @@ def render_heatmap(data: HeatmapPlotData, *, annotate: bool = True) -> Figure:
 		_annotate_heatmap(axis, data)
 	axis.set_xlabel(data.x_variable)
 	axis.set_ylabel(data.y_variable)
-	axis.set_title(data.metric_name)
-	figure.colorbar(image, ax=axis, label=data.metric_name)
+	axis.set_title(_metric_statistic_title(data.metric_name, (data.statistic,)))
+	figure.colorbar(image, ax=axis, label=_metric_statistic_title(data.metric_name, (data.statistic,)))
 	_finish_layout(figure)
 	return figure
 
@@ -174,7 +180,7 @@ def render_faceted_heatmap(data: FacetedHeatmapData, *, annotate: bool = True) -
 		figure.colorbar(image, ax=axis)
 	for axis in axes[len(data.facets):]:
 		axis.set_visible(False)
-	figure.suptitle(data.base.metric_name)
+	figure.suptitle(_metric_statistic_title(data.base.metric_name, (data.base.statistic,)))
 	_finish_layout(figure)
 	return figure
 
@@ -195,9 +201,47 @@ def render_parallel_coordinates(data: ParallelCoordinatesData) -> Figure:
 		axis.plot(axis_values, row, color=_metric_color(metric_value, data.metric_values), alpha=0.75)
 	axis.set_xticks(axis_values, data.variables)
 	axis.set_ylim(0, 1)
-	axis.set_ylabel(data.metric_name)
+	axis.set_ylabel(_metric_statistic_title(data.metric_name, (data.statistic,)))
 	axis.set_title("Parallel Coordinates")
 	axis.grid(True, axis="y", alpha=0.3)
+	_finish_layout(figure)
+	return figure
+
+
+def render_bar(data: BarPlotData) -> Figure:
+	"""Render grouped statistic bars, split into optional facet panels."""
+
+	if not data.facets:
+		raise ValueError("Cannot render an empty set of bar facets")
+	columns = min(3, int(np.ceil(np.sqrt(len(data.facets)))))
+	rows = int(np.ceil(len(data.facets) / columns))
+	figure, axes = _make_subplots(rows, columns)
+	axes = np.asarray(axes, dtype=object).reshape(-1)
+	statistic_count = len(data.statistics)
+	bar_width = 0.8 / statistic_count
+	for axis, (key, panel) in zip(axes, data.facets.items()):
+		centers = np.arange(len(panel.categories), dtype=float)
+		for statistic_index, statistic in enumerate(data.statistics):
+			positions = centers - 0.4 + bar_width * (statistic_index + 0.5)
+			axis.bar(
+				positions,
+				panel.values[statistic_index],
+				width=bar_width,
+				label=_statistic_label(statistic),
+			)
+		axis.set_xticks(centers, [_format_sweep_value(value) for value in panel.categories])
+		axis._categorical_x_ticks = True
+		axis.set_xlabel(data.x_variable)
+		axis.set_ylabel(_metric_statistic_title(data.metric_name, data.statistics))
+		axis.set_title(" | ".join(
+			f"{name}={_format_sweep_value(value)}"
+			for name, value in zip(data.facet_variables, key)
+		) or _metric_statistic_title(data.metric_name, data.statistics))
+		axis.legend()
+	for axis in axes[len(data.facets):]:
+		axis.set_visible(False)
+	if data.facet_variables:
+		figure.suptitle(_metric_statistic_title(data.metric_name, data.statistics))
 	_finish_layout(figure)
 	return figure
 
@@ -211,6 +255,8 @@ def render_plot_data(
 
 	if isinstance(data, LinePlotData):
 		figure = render_line(data, scatter=scatter)
+	elif isinstance(data, BarPlotData):
+		figure = render_bar(data)
 	elif isinstance(data, HeatmapPlotData):
 		figure = render_heatmap(data, annotate=annotate)
 	elif isinstance(data, FacetedHeatmapData):
@@ -225,7 +271,7 @@ def render_plot_data(
 			axis.set_ylabel(labels.get(axis.get_ylabel(), axis.get_ylabel()))
 			if isinstance(data, ParallelCoordinatesData):
 				axis.set_xticks(axis.get_xticks(), [labels.get(name, name) for name in data.variables])
-			if isinstance(data, FacetedHeatmapData):
+			if isinstance(data, (FacetedHeatmapData, BarPlotData)):
 				title = axis.get_title()
 				for path in sorted(labels, key=len, reverse=True):
 					title = title.replace(f"{path}=", f"{labels[path]}=")
@@ -309,6 +355,16 @@ def _set_heatmap_ticks(axis: Any, data: HeatmapPlotData) -> None:
 
 def _format_sweep_value(value: float | str) -> str:
 	return _full_precision_tick(value) if isinstance(value, (int, float, np.number)) else str(value)
+
+
+def _statistic_label(statistic: str) -> str:
+	return statistic.title()
+
+
+def _metric_statistic_title(metric_name: str, statistics: tuple[str, ...]) -> str:
+	if statistics == ("mean",):
+		return metric_name
+	return f"{metric_name} ({', '.join(_statistic_label(value) for value in statistics)})"
 
 
 def _make_subplots(rows: int, columns: int) -> tuple[Figure, Any]:

@@ -8,10 +8,12 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from canopy_processor import (
 	AnalysisRow,
+	BarPlotData,
 	GridResult,
 	MetricResult,
 	FilterConfig,
 	build_faceted_heatmap_data,
+	build_bar_data,
 	build_grid,
 	build_heatmap_data,
 	build_line_data,
@@ -46,6 +48,21 @@ def test_render_line_returns_labeled_figure() -> None:
 
 	assert figure.axes[0].get_xlabel() == "x"
 	assert figure.axes[0].get_ylabel() == "grip"
+
+
+def test_render_line_labels_multiple_statistics() -> None:
+	rows = [
+		AnalysisRow(index, {"x": x}, MetricResult(
+			"grip", mean, "mean", 10, 10, {"mean": mean, "maximum": maximum},
+		))
+		for index, (x, mean, maximum) in enumerate(((1.0, 2.0, 4.0), (2.0, 3.0, 6.0)))
+	]
+	data = build_line_data(build_grid(rows).points, "x", ("mean", "maximum"))
+
+	figure = render_line(data)
+
+	assert len(figure.axes[0].lines) == 2
+	assert [text.get_text() for text in figure.axes[0].get_legend().get_texts()] == ["Mean", "Maximum"]
 
 
 def test_render_categorical_line_rotates_x_tick_labels() -> None:
@@ -112,6 +129,25 @@ def test_render_faceted_heatmap_creates_one_data_axis_per_facet() -> None:
 	figure = render_faceted_heatmap(data)
 
 	assert sum(axis.get_visible() for axis in figure.axes) >= 2
+
+
+def test_render_bar_creates_grouped_bars_per_facet() -> None:
+	rows = [
+		AnalysisRow(index, {"x": x, "facet": facet}, MetricResult(
+			"grip", mean, "mean", 10, 10, {"mean": mean, "maximum": maximum},
+	))
+		for index, (x, facet, mean, maximum) in enumerate((
+			(1.0, 1.0, 2.0, 4.0), (2.0, 1.0, 3.0, 5.0), (1.0, 2.0, 6.0, 8.0),
+		))
+	]
+	data = build_bar_data(build_grid(rows).points, "x", ("mean", "maximum"), ("facet",))
+
+	figure = render_plot_data(data)
+
+	visible_axes = [axis for axis in figure.axes if axis.get_visible()]
+	assert len(visible_axes) == 2
+	assert sorted(len(axis.patches) for axis in visible_axes) == [2, 4]
+	assert all([text.get_text() for text in axis.get_legend().get_texts()] == ["Mean", "Maximum"] for axis in visible_axes)
 
 
 def test_render_parallel_coordinates_returns_figure() -> None:

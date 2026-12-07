@@ -108,3 +108,53 @@ def test_duplicate_axis_roles_are_drafts_not_ready(tmp_path: Path) -> None:
 	config.to_dict()
 	with pytest.raises(ValueError, match="at most one"):
 		config.validate_ready()
+
+
+def test_plot_statistics_round_trip_and_old_recipe_default() -> None:
+	config = AnalysisConfig(plot=PlotConfig("line", statistics=("mean", "median")))
+	assert AnalysisConfig.from_dict(config.to_dict()).plot.statistics == ("mean", "median")
+
+	legacy = config.to_dict()
+	del legacy["plot"]["statistics"]
+	assert AnalysisConfig.from_dict(legacy).plot.statistics == ("mean",)
+
+
+def test_range_cannot_be_combined_with_other_plot_statistics() -> None:
+	with pytest.raises(ValueError, match="Range must be selected by itself"):
+		PlotConfig("line", statistics=("mean", "range"))
+
+
+def test_line_allows_multiple_statistics_but_heatmap_does_not(tmp_path: Path) -> None:
+	line = AnalysisConfig(
+		dataset=DatasetConfig(tmp_path, tmp_path),
+		metric="grip",
+		sweep_variables=[SweepVariableConfig("pressure", role="x")],
+		plot=PlotConfig("line", statistics=("mean", "maximum")),
+	)
+	line.validate_ready()
+
+	heatmap = AnalysisConfig(
+		dataset=DatasetConfig(tmp_path, tmp_path),
+		metric="grip",
+		sweep_variables=[SweepVariableConfig("pressure", role="x"), SweepVariableConfig("camber", role="y")],
+		plot=PlotConfig("heatmap", statistics=("mean", "maximum")),
+	)
+	with pytest.raises(ValueError, match="Multiple statistics"):
+		heatmap.validate_ready()
+
+
+def test_bar_requires_only_x_and_facet_roles(tmp_path: Path) -> None:
+	bar = AnalysisConfig(
+		dataset=DatasetConfig(tmp_path, tmp_path),
+		metric="grip",
+		sweep_variables=[
+			SweepVariableConfig("pressure", role="x"),
+			SweepVariableConfig("toe", role="facet"),
+		],
+		plot=PlotConfig("bar", statistics=("mean", "median")),
+	)
+	bar.validate_ready()
+
+	bar.sweep_variables[1].role = "y"
+	with pytest.raises(ValueError, match="only x and facet"):
+		bar.validate_ready()

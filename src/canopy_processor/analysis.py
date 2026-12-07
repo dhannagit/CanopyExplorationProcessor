@@ -7,7 +7,7 @@ sweep-variable coordinates is a separate concern; see results.py.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -17,7 +17,7 @@ from .dxpx import DXPXRun
 from .metric import Metric
 
 
-REDUCTION_METHODS = {"mean", "median", "minimum", "maximum", "peak"}
+REDUCTION_METHODS = {"mean", "median", "minimum", "maximum", "peak", "range"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class MetricResult:
 	method: str
 	selected_samples: int
 	available_samples: int
+	statistics: dict[str, float] = field(default_factory=dict)
 
 
 def build_filter_mask(run: DXPXRun, filters: FilterConfig) -> np.ndarray:
@@ -94,6 +95,8 @@ def reduce_signal(
 		return float(np.min(values))
 	if method == "maximum":
 		return float(np.max(values))
+	if method == "range":
+		return float(np.max(values) - np.min(values))
 	return float(np.max(np.abs(values)))
 
 
@@ -102,8 +105,9 @@ def analyze_metric(
 	metric: Metric,
 	filters: FilterConfig | None = None,
 	method: str = "mean",
+	methods: Iterable[str] | None = None,
 ) -> MetricResult:
-	"""Evaluate and reduce one metric for one run."""
+	"""Evaluate one run's metric using one or more reduction methods."""
 
 	values = np.asarray(metric.evaluate(run), dtype=float).reshape(-1)
 	mask = build_filter_mask(run, filters) if filters is not None else None
@@ -116,12 +120,21 @@ def analyze_metric(
 		raise ValueError(
 			f"Metric {metric.name!r} has {values.size} samples but its filter has {mask.size}"
 		)
+	selected_methods = tuple(methods) if methods is not None else (method,)
+	if not selected_methods:
+		raise ValueError("At least one reduction method is required")
+	statistics = {
+		selected_method: reduce_signal(values, mask, selected_method)
+		for selected_method in selected_methods
+	}
+	primary_method = selected_methods[0]
 	return MetricResult(
 		metric_name=metric.name,
-		value=reduce_signal(values, mask, method),
-		method=method,
+		value=statistics[primary_method],
+		method=primary_method,
 		selected_samples=selected_samples,
 		available_samples=values.size,
+		statistics=statistics,
 	)
 
 
@@ -130,10 +143,11 @@ def analyze_runs(
 	metric: Metric,
 	filters: FilterConfig | None = None,
 	method: str = "mean",
+	methods: Iterable[str] | None = None,
 ) -> list[MetricResult]:
 	"""Analyze the same metric and filter settings for multiple runs."""
 
-	return [analyze_metric(run, metric, filters, method) for run in runs]
+	return [analyze_metric(run, metric, filters, method, methods) for run in runs]
 
 
 def _signal_length(run: DXPXRun) -> int:

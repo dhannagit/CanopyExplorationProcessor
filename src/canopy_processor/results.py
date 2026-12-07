@@ -8,7 +8,7 @@ Duplicate-point aggregation and missing-cell diagnostics belong here too.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable
 
 import numpy as np
@@ -40,6 +40,7 @@ class BaselineResult:
 	method: str
 	lap_count: int
 	selected_samples: int
+	statistics: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class ComparedRow:
 	delta_mode: str
 	delta: float
 	baseline_valid: bool
+	deltas: dict[str, tuple[float, bool]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -169,15 +171,20 @@ def build_grid(
 		if len(metric_names) > 1:
 			raise ValueError(f"Sweep point {coordinate} mixes different metrics: {metric_names}")
 
-		values = [row.metric_result.value for row in group]
-		if duplicate_method == "first":
-			aggregated_value = values[0]
-		elif duplicate_method == "last":
-			aggregated_value = values[-1]
-		elif duplicate_method == "median":
-			aggregated_value = float(np.nanmedian(values))
-		else:
-			aggregated_value = float(np.nanmean(values))
+		methods = tuple(dict.fromkeys(
+			method
+			for row in group
+			for method in (row.metric_result.statistics or {row.metric_result.method: row.metric_result.value})
+		))
+		statistics = {
+			method: _aggregate_duplicate_values(
+				[_result_statistic(row.metric_result, method) for row in group],
+				duplicate_method,
+			)
+			for method in methods
+		}
+		primary_method = group[0].metric_result.method
+		aggregated_value = statistics.get(primary_method, group[0].metric_result.value)
 
 		points.append(
 			GridPoint(
@@ -185,9 +192,10 @@ def build_grid(
 				metric_result=MetricResult(
 					metric_name=group[0].metric_result.metric_name,
 					value=aggregated_value,
-					method=group[0].metric_result.method,
+					method=primary_method,
 					selected_samples=sum(row.metric_result.selected_samples for row in group),
 					available_samples=sum(row.metric_result.available_samples for row in group),
+					statistics=statistics,
 				),
 				run_indices=tuple(sorted(row.run_index for row in group)),
 			)
@@ -238,8 +246,9 @@ def analyze_baseline(
 	metric: Metric,
 	filters: FilterConfig | None = None,
 	method: str = "mean",
+	methods: Iterable[str] | None = None,
 ) -> BaselineResult:
-	"""Reduce one or more baseline laps to a single pooled baseline value.
+	"""Reduce one or more baseline laps to one or more pooled values.
 
 	Selected laps are pooled into one sample set before reducing once, so
 	multiple laps behave as one combined baseline rather than an average of
@@ -264,11 +273,20 @@ def analyze_baseline(
 		pooled.append(values)
 	pooled_values = np.concatenate(pooled)
 
+	selected_methods = tuple(methods) if methods is not None else (method,)
+	if not selected_methods:
+		raise ValueError("At least one baseline reduction method is required")
+	statistics = {
+		selected_method: reduce_signal(pooled_values, method=selected_method)
+		for selected_method in selected_methods
+	}
+	primary_method = selected_methods[0]
 	return BaselineResult(
-		value=reduce_signal(pooled_values, method=method),
-		method=method,
+		value=statistics[primary_method],
+		method=primary_method,
 		lap_count=len(lap_list),
 		selected_samples=int(pooled_values.size),
+		statistics=statistics,
 	)
 
 
@@ -299,7 +317,22 @@ def compare_rows_to_baseline(
 
 	compared: list[ComparedRow] = []
 	for row in rows:
-		delta, baseline_valid = compute_delta(row.metric_result.value, baseline.value, delta_mode)
+		methods = tuple(dict.fromkeys((
+			*row.metric_result.statistics.keys(),
+			*baseline.statistics.keys(),
+		)))
+		if not methods:
+			methods = (row.metric_result.method,)
+		deltas = {
+			method: compute_delta(
+				_result_statistic(row.metric_result, method),
+				_result_statistic(baseline, method),
+				delta_mode,
+			)
+			for method in methods
+		}
+		primary_method = row.metric_result.method
+		delta, baseline_valid = deltas[primary_method]
 		compared.append(
 			ComparedRow(
 				row=row,
@@ -307,6 +340,25 @@ def compare_rows_to_baseline(
 				delta_mode=delta_mode,
 				delta=delta,
 				baseline_valid=baseline_valid,
+				deltas=deltas,
 			)
 		)
 	return compared
+
+
+def _aggregate_duplicate_values(values: list[float], duplicate_method: str) -> float:
+	if duplicate_method == "first":
+		return values[0]
+	if duplicate_method == "last":
+		return values[-1]
+	if duplicate_method == "median":
+		return float(np.nanmedian(values))
+	return float(np.nanmean(values))
+
+
+def _result_statistic(result: MetricResult | BaselineResult, method: str) -> float:
+	if method in result.statistics:
+		return result.statistics[method]
+	if not result.statistics or result.method == method:
+		return result.value
+	return float("nan")

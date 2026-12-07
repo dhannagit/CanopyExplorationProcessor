@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 
-PLOT_TYPES = {"suggested", "line", "scatter", "heatmap", "faceted_heatmap", "parallel_coordinates"}
+PLOT_TYPES = {"suggested", "line", "scatter", "heatmap", "faceted_heatmap", "parallel_coordinates", "bar"}
+PLOT_STATISTICS = {"mean", "median", "maximum", "minimum", "range"}
 BASELINE_MODES = {"none", "loaded_run", "external_study"}
 DELTA_MODES = {"none", "absolute", "percent"}
 AXIS_ROLES = {"x", "y", "facet", "color", "unused"}
@@ -122,12 +123,23 @@ class PlotConfig:
 
 	plot_type: str = "suggested"
 	annotate: bool = True
+	statistics: tuple[str, ...] = ("mean",)
 
 	def __post_init__(self) -> None:
 		if self.plot_type not in PLOT_TYPES:
 			raise ValueError(f"Unknown plot type: {self.plot_type}")
 		if type(self.annotate) is not bool:
 			raise ValueError("annotate must be a boolean")
+		if not isinstance(self.statistics, (tuple, list)) or not self.statistics:
+			raise ValueError("At least one plot statistic must be selected")
+		if len(self.statistics) != len(set(self.statistics)):
+			raise ValueError("Plot statistics must be unique")
+		unknown_statistics = set(self.statistics) - PLOT_STATISTICS
+		if unknown_statistics:
+			raise ValueError(f"Unknown plot statistics: {sorted(unknown_statistics)}")
+		self.statistics = tuple(self.statistics)
+		if "range" in self.statistics and len(self.statistics) > 1:
+			raise ValueError("Range must be selected by itself")
 
 
 @dataclass
@@ -200,8 +212,16 @@ class AnalysisConfig:
 			if roles.count(role) > 1:
 				raise ValueError(f"Assign at most one variable to the {role} role")
 		plot_type = self.plot.plot_type
+		if plot_type == "suggested":
+			plot_type = "heatmap" if "x" in roles and "y" in roles else "line"
+			if plot_type == "heatmap" and "facet" in roles:
+				plot_type = "faceted_heatmap"
 		if plot_type != "parallel_coordinates" and "x" not in roles:
 			raise ValueError("Assign one selected variable to the x role")
+		if plot_type not in {"line", "bar"} and len(self.plot.statistics) > 1:
+			raise ValueError("Multiple statistics are supported only for line and bar plots")
+		if plot_type == "bar" and any(variable.role not in {"x", "facet"} for variable in self.sweep_variables):
+			raise ValueError("Bar plots support only x and facet sweep-variable roles")
 		if plot_type in {"heatmap", "faceted_heatmap"} and "y" not in roles:
 			raise ValueError("Heatmaps require a y role")
 		if plot_type == "faceted_heatmap" and "facet" not in roles:
@@ -281,7 +301,7 @@ def _build_dataclass(model: type[Any], values: dict[str, Any]) -> Any:
 	for field_name in ("dxpx_directory", "raw_directory", "circuit_workbook", "external_path", "output_directory"):
 		if field_name in converted and converted[field_name] is not None:
 			converted[field_name] = Path(converted[field_name])
-	for field_name in ("phases", "turn_zones", "formats", "lap_indices"):
+	for field_name in ("phases", "turn_zones", "formats", "lap_indices", "statistics"):
 		if field_name in converted:
 			if not isinstance(converted[field_name], (list, tuple)):
 				raise ValueError(f"{field_name} must be an array")

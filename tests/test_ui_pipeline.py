@@ -213,6 +213,30 @@ def test_synthetic_recipe_analyzes_roles_and_filters_without_mutating_intent(tmp
 	assert output.plot_data.x_variable == "pressure"
 
 
+def test_synthetic_recipe_passes_selected_statistics_to_plot_data(tmp_path: Path) -> None:
+	runs = tuple(DXPXRun(tmp_path / str(index) / "run.dxpx", {}, {
+		"sLap": np.array([0., 1.]),
+		"grip": np.array(values),
+	}) for index, values in enumerate(([1., 3.], [3., 7.])))
+	loaded = LoadedDataset(runs, {"grip": source_metric("grip", "Grip", "grip", "g")}, ())
+	config = AnalysisConfig(
+		dataset=DatasetConfig(tmp_path, tmp_path),
+		metric="grip",
+		sweep_variables=[SweepVariableConfig("pressure", "Pressure", "bar", "x")],
+		plot=PlotConfig("line", statistics=("mean", "maximum")),
+	)
+
+	output = analyze_loaded_dataset(
+		loaded,
+		config,
+		(SweepVariable("pressure", "bar", (1., 2.)),),
+	)
+
+	assert output.rows[0].metric_result.statistics == {"mean": 2.0, "maximum": 3.0}
+	assert output.plot_data.series.keys() == {"mean", "maximum"}
+	assert output.plot_data.series["maximum"].tolist() == [3.0, 7.0]
+
+
 def test_baseline_with_different_header_cannot_reuse_sweep_confirmation(monkeypatch, tmp_path: Path) -> None:
 	run = DXPXRun(tmp_path / "0" / "run.dxpx", {"TrackName": "CTMP"}, {
 		"sLap": np.array([0., 1.]), "grip": np.array([1., 2.]), "isTurnZone1": np.array([1, 0]),

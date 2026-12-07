@@ -234,6 +234,7 @@ class MainWindow(QMainWindow):
 			widget.toggled.connect(self._document_changed)
 		self.phase_list.itemChanged.connect(self._document_changed)
 		self.zone_list.itemChanged.connect(self._document_changed)
+		self.statistic_list.itemChanged.connect(self._plot_statistics_changed)
 
 	def showEvent(self, event) -> None:
 		super().showEvent(event)
@@ -325,11 +326,76 @@ class MainWindow(QMainWindow):
 			if widget.item(index).checkState() == Qt.CheckState.Checked
 		)
 
+	def _checked_statistics(self) -> tuple[str, ...]:
+		return tuple(
+			self.statistic_list.item(index).data(Qt.ItemDataRole.UserRole)
+			for index in range(self.statistic_list.count())
+			if self.statistic_list.item(index).checkState() == Qt.CheckState.Checked
+		)
+
+	def _restore_statistics(self, statistics: tuple[str, ...]) -> None:
+		self.statistic_list.blockSignals(True)
+		try:
+			for index in range(self.statistic_list.count()):
+				item = self.statistic_list.item(index)
+				selected = item.data(Qt.ItemDataRole.UserRole) in statistics
+				item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
+		finally:
+			self.statistic_list.blockSignals(False)
+
+	def _effective_plot_type(self) -> str:
+		plot_type = self.plot_combo.currentData()
+		if plot_type != "suggested":
+			return plot_type
+		roles = {
+			widget.currentText()
+			for row in range(self.variable_list.rowCount())
+			if isinstance((widget := self.variable_list.cellWidget(row, 1)), QComboBox)
+		}
+		if "x" in roles and "y" in roles:
+			return "faceted_heatmap" if "facet" in roles else "heatmap"
+		return "line"
+
+	def _normalize_plot_statistics(self) -> None:
+		statistics = self._checked_statistics()
+		if not statistics:
+			statistics = ("mean",)
+		if "range" in statistics and len(statistics) > 1:
+			statistics = ("range",)
+		if self._effective_plot_type() not in {"line", "bar"} and len(statistics) > 1:
+			statistics = (statistics[0],)
+		self._restore_statistics(statistics)
+
+	def _plot_type_changed(self, *_args: object) -> None:
+		self._normalize_plot_statistics()
+		self._document_changed()
+
+	def _plot_statistics_changed(self, item: QListWidgetItem) -> None:
+		if self._restoring:
+			return
+		statistic = item.data(Qt.ItemDataRole.UserRole)
+		statistics = self._checked_statistics()
+		if item.checkState() == Qt.CheckState.Checked:
+			if statistic == "range":
+				statistics = ("range",)
+			else:
+				statistics = tuple(value for value in statistics if value != "range")
+				if self._effective_plot_type() not in {"line", "bar"}:
+					statistics = (statistic,)
+		elif not statistics:
+			statistics = ("mean",)
+		self._restore_statistics(statistics)
+		self._document_changed()
+
 	def _snapshot_config(self) -> AnalysisConfig:
 		config = deepcopy(self.session.config)
 		config.name = self.analysis_name.text()
 		config.metric = self.metric_combo.currentData()
-		config.plot = PlotConfig(self.plot_combo.currentData(), self.annotate_checkbox.isChecked())
+		config.plot = PlotConfig(
+			self.plot_combo.currentData(),
+			self.annotate_checkbox.isChecked(),
+			self._checked_statistics(),
+		)
 		config.baseline = self._baseline_config()
 		config.filters = FilterConfig(
 			self._checked_names(self.phase_list), self._checked_names(self.zone_list),
@@ -536,6 +602,7 @@ class MainWindow(QMainWindow):
 			self._restore_combo(self.metric_combo, config.metric, "Select metric")
 			self._restore_combo(self.plot_combo, config.plot.plot_type)
 			self.annotate_checkbox.setChecked(config.plot.annotate)
+			self._restore_statistics(config.plot.statistics)
 			self._restore_combo(self.baseline_combo, config.baseline.mode)
 			self._restore_combo(self.baseline_run_combo, config.baseline.run_index)
 			self._restore_combo(self.baseline_delta_combo, config.baseline.delta_mode)
@@ -547,6 +614,7 @@ class MainWindow(QMainWindow):
 			self.category_operator.setCurrentText(config.filters.category_operator)
 			self._restore_checks(self.phase_list, config.filters.phases)
 			self._restore_checks(self.zone_list, config.filters.turn_zones)
+			self._normalize_plot_statistics()
 			if config.dataset and config.dataset.track_name:
 				self._restore_combo(self.turn_zone_track_combo, config.dataset.track_name)
 			for row, variable in enumerate(self.session.discovered_variables):
@@ -736,8 +804,19 @@ class MainWindow(QMainWindow):
 		self.metric_combo = QComboBox()
 		self.metric_combo.addItem("Select metric")
 		self.plot_combo = QComboBox()
-		for label, value in (("Suggested plot", "suggested"), ("Line", "line"), ("Scatter", "scatter"), ("Heatmap", "heatmap"), ("Faceted heatmap", "faceted_heatmap"), ("Parallel coordinates", "parallel_coordinates")):
+		for label, value in (("Suggested plot", "suggested"), ("Line", "line"), ("Scatter", "scatter"), ("Heatmap", "heatmap"), ("Faceted heatmap", "faceted_heatmap"), ("Parallel coordinates", "parallel_coordinates"), ("Bar", "bar")):
 			self.plot_combo.addItem(label, value)
+		self.plot_combo.currentIndexChanged.connect(self._plot_type_changed)
+		self.statistic_list = QListWidget()
+		self.statistic_list.setSelectionMode(QAbstractItemView.NoSelection)
+		self.statistic_list.setMinimumHeight(80)
+		self.statistic_list.setMaximumHeight(110)
+		for label, value in (("Mean", "mean"), ("Median", "median"), ("Maximum", "maximum"), ("Minimum", "minimum"), ("Range", "range")):
+			item = QListWidgetItem(label)
+			item.setData(Qt.ItemDataRole.UserRole, value)
+			item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+			item.setCheckState(Qt.CheckState.Checked if value == "mean" else Qt.CheckState.Unchecked)
+			self.statistic_list.addItem(item)
 		self.baseline_combo = QComboBox()
 		self.baseline_combo.addItem("No baseline", "none")
 		self.baseline_combo.addItem("Loaded run", "loaded_run")
@@ -778,6 +857,7 @@ class MainWindow(QMainWindow):
 		self.prepare_turn_zones_button.clicked.connect(self._prepare_turn_zones)
 		analysis_form.addRow("Metric:", self.metric_combo)
 		analysis_form.addRow("Plot:", self.plot_combo)
+		analysis_form.addRow("Statistics:", self.statistic_list)
 		analysis_form.addRow(self.annotate_checkbox)
 		analysis_form.addRow("Baseline:", self.baseline_combo)
 		analysis_form.addRow("Baseline run:", self.baseline_run_combo)
@@ -973,6 +1053,7 @@ class MainWindow(QMainWindow):
 		for variable in self.session.config.sweep_variables:
 			if variable.path == path:
 				variable.role = role
+				self._normalize_plot_statistics()
 				return
 		if role != "unused" and self.session.config.sweep_variables and not self._restoring:
 			self.session.config.sweep_variables.append(SweepVariableConfig(
@@ -981,6 +1062,7 @@ class MainWindow(QMainWindow):
 				units=self.variable_list.cellWidget(row, 3).text() or None,
 				role=role,
 			))
+		self._normalize_plot_statistics()
 
 	def _choose_dxpx(self) -> None:
 		if self._thread is not None:
@@ -1422,12 +1504,23 @@ class MainWindow(QMainWindow):
 			self.comparison_table.setRowCount(0)
 			self.comparison_table.setColumnCount(0)
 			return
-		paths = [variable.path for variable in self.session.config.sweep_variables]
-		delta_header = "Delta (%)" if self.session.config.baseline.delta_mode == "percent" else "Delta"
-		headers = paths + ["Run", "Metric", "Baseline", delta_header]
+		config = self._applied_config or self.session.config
+		paths = [variable.path for variable in config.sweep_variables]
+		statistics = config.plot.statistics
+		default_mean = statistics == ("mean",)
+		metric_headers = ["Metric"] if default_mean else [f"Metric ({name.title()})" for name in statistics]
+		baseline_headers = ["Baseline"] if default_mean else [f"Baseline ({name.title()})" for name in statistics]
+		delta_suffix = " (%)" if config.baseline.delta_mode == "percent" else ""
+		delta_headers = ["Delta (%)" if config.baseline.delta_mode == "percent" else "Delta"] if default_mean else [
+			f"Delta ({name.title()}){delta_suffix}" for name in statistics
+		]
+		headers = paths + ["Run"] + metric_headers + baseline_headers + delta_headers
 		self.comparison_table.setColumnCount(len(headers))
 		self.comparison_table.setHorizontalHeaderLabels(headers)
 		self.comparison_table.setRowCount(len(output.compared_rows))
+		metric_start = len(paths) + 1
+		baseline_start = metric_start + len(statistics)
+		delta_start = baseline_start + len(statistics)
 		for row_index, compared in enumerate(output.compared_rows):
 			row = compared.row
 			for column, path in enumerate(paths):
@@ -1435,26 +1528,49 @@ class MainWindow(QMainWindow):
 					row_index, column, QTableWidgetItem(_format_sweep_value(row.sweep_values[path]))
 				)
 			self.comparison_table.setItem(row_index, len(paths), QTableWidgetItem(str(row.run_index)))
-			self.comparison_table.setItem(
-				row_index, len(paths) + 1, QTableWidgetItem(f"{row.metric_result.value:.6g}")
-			)
-			self.comparison_table.setItem(
-				row_index, len(paths) + 2, QTableWidgetItem(f"{compared.baseline.value:.6g}")
-			)
-			delta = f"{compared.delta:.6g}" if compared.baseline_valid else "Invalid"
-			self.comparison_table.setItem(row_index, len(paths) + 3, QTableWidgetItem(delta))
+			for index, statistic in enumerate(statistics):
+				metric_value = row.metric_result.statistics.get(
+					statistic,
+					row.metric_result.value if row.metric_result.method == statistic else float("nan"),
+				)
+				baseline_value = compared.baseline.statistics.get(
+					statistic,
+					compared.baseline.value if compared.baseline.method == statistic else float("nan"),
+				)
+				self.comparison_table.setItem(
+					row_index, metric_start + index, QTableWidgetItem(f"{metric_value:.6g}")
+				)
+				self.comparison_table.setItem(
+					row_index, baseline_start + index, QTableWidgetItem(f"{baseline_value:.6g}")
+				)
+				delta_value, valid = compared.deltas.get(statistic, (compared.delta, compared.baseline_valid))
+				delta = f"{delta_value:.6g}" if valid else "Invalid"
+				self.comparison_table.setItem(row_index, delta_start + index, QTableWidgetItem(delta))
 
 	def _populate_results_table(self, output: AnalysisOutput) -> None:
-		paths = [variable.path for variable in self.session.config.sweep_variables]
-		self.results_table.setColumnCount(len(paths) + 3)
-		self.results_table.setHorizontalHeaderLabels(paths + ["Run", "Value", "Samples"])
+		config = self._applied_config or self.session.config
+		paths = [variable.path for variable in config.sweep_variables]
+		statistics = config.plot.statistics
+		statistic_headers = ["Value"] if statistics == ("mean",) else [name.title() for name in statistics]
+		self.results_table.setColumnCount(len(paths) + 2 + len(statistics))
+		self.results_table.setHorizontalHeaderLabels(paths + ["Run"] + statistic_headers + ["Samples"])
 		self.results_table.setRowCount(len(output.rows))
 		for row_index, row in enumerate(output.rows):
 			for column, path in enumerate(paths):
 				self.results_table.setItem(row_index, column, QTableWidgetItem(_format_sweep_value(row.sweep_values[path])))
 			self.results_table.setItem(row_index, len(paths), QTableWidgetItem(str(row.run_index)))
-			self.results_table.setItem(row_index, len(paths) + 1, QTableWidgetItem(f"{row.metric_result.value:.6g}"))
-			self.results_table.setItem(row_index, len(paths) + 2, QTableWidgetItem(str(row.metric_result.selected_samples)))
+			for index, statistic in enumerate(statistics):
+				value = row.metric_result.statistics.get(
+					statistic,
+					row.metric_result.value if row.metric_result.method == statistic else float("nan"),
+				)
+				self.results_table.setItem(
+					row_index, len(paths) + 1 + index, QTableWidgetItem(f"{value:.6g}")
+				)
+			self.results_table.setItem(
+				row_index, len(paths) + 1 + len(statistics),
+				QTableWidgetItem(str(row.metric_result.selected_samples)),
+			)
 
 	def _cancel_analysis(self) -> None:
 		if self._worker is not None:

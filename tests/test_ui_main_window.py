@@ -85,6 +85,67 @@ def test_main_window_builds_workbench() -> None:
 	application.processEvents()
 
 
+def test_statistic_selection_respects_plot_type_and_snapshots() -> None:
+	application = QApplication.instance() or QApplication([])
+	window = MainWindow()
+	window.plot_combo.setCurrentIndex(window.plot_combo.findData("line"))
+	items = {
+		window.statistic_list.item(index).data(Qt.ItemDataRole.UserRole): window.statistic_list.item(index)
+		for index in range(window.statistic_list.count())
+	}
+	items["median"].setCheckState(Qt.CheckState.Checked)
+	assert window._snapshot_config().plot.statistics == ("mean", "median")
+
+	items["range"].setCheckState(Qt.CheckState.Checked)
+	assert window._checked_statistics() == ("range",)
+	window.plot_combo.setCurrentIndex(window.plot_combo.findData("heatmap"))
+	assert window._checked_statistics() == ("range",)
+	window.plot_combo.setCurrentIndex(window.plot_combo.findData("line"))
+	items["mean"].setCheckState(Qt.CheckState.Checked)
+	items["median"].setCheckState(Qt.CheckState.Checked)
+	assert window._checked_statistics() == ("mean", "median")
+	window.plot_combo.setCurrentIndex(window.plot_combo.findData("heatmap"))
+	assert window._checked_statistics() == ("mean",)
+	window.close()
+	application.processEvents()
+
+
+def test_statistic_values_appear_in_results_and_comparison_tables(tmp_path: Path) -> None:
+	application = QApplication.instance() or QApplication([])
+	runs = tuple(DXPXRun(tmp_path / str(index) / "run.dxpx", {}, {
+		"sLap": np.array([0., 1.]),
+		"grip": np.array(values),
+	}) for index, values in enumerate(([1., 3.], [3., 7.])))
+	config = AnalysisConfig(
+		dataset=DatasetConfig(tmp_path, tmp_path),
+		metric="grip",
+		sweep_variables=[SweepVariableConfig("pressure", "Pressure", "bar", "x")],
+		baseline=BaselineConfig(mode="loaded_run", run_index=0, delta_mode="absolute"),
+		plot=PlotConfig("line", statistics=("mean", "maximum")),
+	)
+	loaded = LoadedDataset(runs, {"grip": source_metric("grip", "Grip", "grip", "g")}, ())
+	output = analyze_loaded_dataset(loaded, config, (SweepVariable("pressure", "bar", (1., 2.)),))
+	window = MainWindow()
+	window.session.config = config
+	window._applied_config = config
+	window._populate_results_table(output)
+	window._populate_comparison_table(output)
+
+	assert [window.results_table.horizontalHeaderItem(i).text() for i in range(window.results_table.columnCount())] == [
+		"pressure", "Run", "Mean", "Maximum", "Samples",
+	]
+	assert window.results_table.item(1, 2).text() == "5"
+	assert window.results_table.item(1, 3).text() == "7"
+	assert [window.comparison_table.horizontalHeaderItem(i).text() for i in range(window.comparison_table.columnCount())] == [
+		"pressure", "Run", "Metric (Mean)", "Metric (Maximum)",
+		"Baseline (Mean)", "Baseline (Maximum)", "Delta (Mean)", "Delta (Maximum)",
+	]
+	assert window.comparison_table.item(1, 6).text() == "3"
+	assert window.comparison_table.item(1, 7).text() == "4"
+	window.close()
+	application.processEvents()
+
+
 def test_converter_control_switches_source_mode() -> None:
 	application = QApplication.instance() or QApplication([])
 	window = MainWindow()

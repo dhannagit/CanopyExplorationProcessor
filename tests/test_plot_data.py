@@ -3,11 +3,13 @@ import pytest
 
 from canopy_processor import (
 	AnalysisRow,
+	BarPlotData,
 	GridResult,
 	MetricResult,
 	PlotConfig,
 	SweepVariableConfig,
 	build_faceted_heatmap_data,
+	build_bar_data,
 	build_grid,
 	build_heatmap_data,
 	build_line_data,
@@ -35,6 +37,41 @@ def test_build_line_data_sorts_by_x() -> None:
 
 	np.testing.assert_array_equal(result.x_values, [1.0, 2.0])
 	np.testing.assert_array_equal(result.y_values, [10.0, 20.0])
+
+
+def test_build_line_data_carries_multiple_statistic_series() -> None:
+	rows = [
+		AnalysisRow(index, {"x": x}, MetricResult(
+			"grip", mean, "mean", 10, 10, {"mean": mean, "maximum": maximum},
+		))
+		for index, (x, mean, maximum) in enumerate(((1.0, 2.0, 4.0), (2.0, 3.0, 6.0)))
+	]
+	grid = build_grid(rows)
+
+	result = build_line_data(grid.points, "x", ("mean", "maximum"))
+
+	assert result.series.keys() == {"mean", "maximum"}
+	np.testing.assert_array_equal(result.series["maximum"], [4.0, 6.0])
+	np.testing.assert_array_equal(result.y_values, [2.0, 3.0])
+
+
+def test_build_bar_data_groups_statistics_and_facets() -> None:
+	rows = [
+		AnalysisRow(index, {"x": x, "facet": facet}, MetricResult(
+			"grip", mean, "mean", 10, 10, {"mean": mean, "maximum": maximum},
+		))
+		for index, (x, facet, mean, maximum) in enumerate((
+			(2.0, 1.0, 3.0, 5.0), (1.0, 1.0, 2.0, 4.0), (1.0, 2.0, 6.0, 8.0),
+		))
+	]
+	grid = build_grid(rows, variable_paths=("x", "facet"))
+
+	result = build_bar_data(grid.points, "x", ("mean", "maximum"), ("facet",))
+
+	assert isinstance(result, BarPlotData)
+	assert set(result.facets) == {(1.0,), (2.0,)}
+	assert result.facets[(1.0,)].categories.tolist() == [1.0, 2.0]
+	np.testing.assert_array_equal(result.facets[(1.0,)].values, [[2.0, 3.0], [4.0, 5.0]])
 
 
 def test_build_line_data_preserves_categorical_x_order() -> None:
@@ -137,3 +174,16 @@ def test_suggested_heatmap_preserves_multiple_facet_dimensions() -> None:
 def test_plot_resolution_respects_roles_and_explicit_choice(plot_type: str, roles: tuple[str, ...], expected: str) -> None:
 	variables = [SweepVariableConfig(f"variable_{index}", role=role) for index, role in enumerate(roles)]
 	assert resolve_plot(PlotConfig(plot_type), variables).plot_type == expected
+
+
+def test_bar_plot_resolves_x_statistics_and_facets() -> None:
+	variables = [
+		SweepVariableConfig("x", role="x"),
+		SweepVariableConfig("facet", role="facet"),
+	]
+	resolved = resolve_plot(PlotConfig("bar", statistics=("mean", "maximum")), variables)
+	data = build_plot_data(_grid(_row(0, 1.0, 10.0, 5.0)), resolved)
+
+	assert resolved.plot_type == "bar"
+	assert isinstance(data, BarPlotData)
+	assert data.statistics == ("mean", "maximum")

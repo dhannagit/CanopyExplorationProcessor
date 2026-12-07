@@ -114,6 +114,20 @@ def test_compare_rows_to_baseline() -> None:
 	assert all(c.baseline_valid for c in compared)
 
 
+def test_compare_rows_to_baseline_tracks_each_statistic() -> None:
+	row = AnalysisRow(
+		0,
+		{"pressure": 1.8},
+		MetricResult("grip", 2.0, "mean", 10, 10, {"mean": 2.0, "range": 4.0}),
+	)
+	baseline = BaselineResult(1.0, "mean", 1, 10, {"mean": 1.0, "range": 2.0})
+
+	compared = compare_rows_to_baseline([row], baseline, "absolute")[0]
+
+	assert compared.delta == pytest.approx(1.0)
+	assert compared.deltas == {"mean": (1.0, True), "range": (2.0, True)}
+
+
 def test_resolve_baseline_laps_for_loaded_run() -> None:
 	run = _fake_run(3)
 	config = BaselineConfig(mode="loaded_run", run_index=3, delta_mode="absolute")
@@ -184,6 +198,22 @@ def test_build_grid_aggregates_duplicate_points_by_mean() -> None:
 	assert duplicate_point.run_indices == (0, 1)
 	assert duplicate_point.metric_result.selected_samples == 20
 	assert result.incomplete_rows == ()
+
+
+def test_build_grid_aggregates_each_statistic_by_mean() -> None:
+	rows = [
+		AnalysisRow(0, {"pressure": 1.8}, MetricResult(
+			"grip", 2.0, "mean", 10, 10, {"mean": 2.0, "median": 1.0},
+		)),
+		AnalysisRow(1, {"pressure": 1.8}, MetricResult(
+			"grip", 4.0, "mean", 10, 10, {"mean": 4.0, "median": 3.0},
+		)),
+	]
+
+	point = build_grid(rows).points[0]
+
+	assert point.metric_result.value == pytest.approx(3.0)
+	assert point.metric_result.statistics == {"mean": 3.0, "median": 2.0}
 
 
 def test_build_grid_raises_on_duplicates_when_method_is_error() -> None:

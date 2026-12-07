@@ -2,6 +2,16 @@
 
 This is the chronological engineering record for the Python migration. Keep entries concise and factual. Each entry should capture what changed, why it changed, how it was verified, and what comes next.
 
+## 2026-12-07 - Add selectable plot statistics and grouped bars
+
+**Goal:** Let users compare common summaries of filtered metric samples and view them in bar plots.
+
+**Changed:** Added mean, median, maximum, minimum, and range reductions per run. Line and bar plots can show multiple mean/median/maximum/minimum series; range is selected alone. Added x-category bars with optional facet panels. Statistic values now flow through duplicate-run averaging, baseline comparisons, and both results tables. Existing recipes retain mean as their default.
+
+**Evidence:** The complete test suite passed (201 tests), including reducer, duplicate-coordinate, baseline, plot-data/rendering, config, UI, and pipeline coverage.
+
+**Next:** Review the new statistic checklist and bar plots in the desktop UI with a representative dataset.
+
 ## 2026-11-03 - Fit the window minimum size to the layout
 
 **Goal:** Stop dataset rows overlapping the converter toggle at first launch in MATLAB mode.

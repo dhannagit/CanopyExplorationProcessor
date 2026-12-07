@@ -6,7 +6,7 @@ annotations, and GUI concerns belong to a later plotting layer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable
 
 import numpy as np
@@ -23,6 +23,7 @@ class LinePlotData:
 	y_label: str
 	x_values: np.ndarray
 	y_values: np.ndarray
+	series: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class HeatmapPlotData:
 	x_values: np.ndarray
 	y_values: np.ndarray
 	values: np.ndarray
+	statistic: str = "mean"
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,26 @@ class ParallelCoordinatesData:
 	values: np.ndarray
 	metric_values: np.ndarray
 	run_indices: np.ndarray
+	statistic: str = "mean"
+
+
+@dataclass(frozen=True)
+class BarPanelData:
+	"""Categorical bar values for one facet combination."""
+
+	categories: np.ndarray
+	values: np.ndarray
+
+
+@dataclass(frozen=True)
+class BarPlotData:
+	"""Grouped statistic bars split into optional sweep-variable facets."""
+
+	x_variable: str
+	metric_name: str
+	statistics: tuple[str, ...]
+	facet_variables: tuple[str, ...]
+	facets: dict[tuple[float | str, ...], BarPanelData]
 
 
 @dataclass(frozen=True)
@@ -66,6 +88,7 @@ class ResolvedPlot:
 	y_variable: str | None
 	facet_variables: tuple[str, ...]
 	color_variable: str | None
+	statistics: tuple[str, ...] = ("mean",)
 
 
 def resolve_plot(plot: PlotConfig, variables: Iterable[SweepVariableConfig]) -> ResolvedPlot:
@@ -82,6 +105,7 @@ def resolve_plot(plot: PlotConfig, variables: Iterable[SweepVariableConfig]) -> 
 	return ResolvedPlot(
 		plot_type, roles.get("x"), roles.get("y"),
 		tuple(variable.path for variable in selected if variable.role == "facet"), roles.get("color"),
+		plot.statistics,
 	)
 
 
@@ -89,22 +113,29 @@ def build_plot_data(grid: GridResult, plot: ResolvedPlot):
 	"""Build the data object required by the configured plot type."""
 
 	if plot.plot_type in {"line", "scatter"}:
-		return build_line_data(grid.points, plot.x_variable)
+		return build_line_data(grid.points, plot.x_variable, plot.statistics)
 	if plot.plot_type == "heatmap":
-		return build_heatmap_data(grid.points, plot.x_variable, plot.y_variable)
+		return build_heatmap_data(grid.points, plot.x_variable, plot.y_variable, plot.statistics[0])
 	if plot.plot_type == "faceted_heatmap":
 		return build_faceted_heatmap_data(
 			grid.points,
 			plot.x_variable,
 			plot.y_variable,
 			plot.facet_variables,
+			plot.statistics[0],
 		)
 	if plot.plot_type == "parallel_coordinates":
-		return build_parallel_coordinates_data(grid.points, plot.color_variable)
+		return build_parallel_coordinates_data(grid.points, plot.color_variable, plot.statistics[0])
+	if plot.plot_type == "bar":
+		return build_bar_data(grid.points, plot.x_variable, plot.statistics, plot.facet_variables)
 	raise ValueError(f"Unsupported plot type: {plot.plot_type}")
 
 
-def build_line_data(points: Iterable[GridPoint], x_variable: str | None) -> LinePlotData:
+def build_line_data(
+	points: Iterable[GridPoint],
+	x_variable: str | None,
+	statistics: tuple[str, ...] = ("mean",),
+) -> LinePlotData:
 	"""Build sorted x/y arrays for a line or scatter plot."""
 
 	point_list = list(points)
@@ -115,11 +146,16 @@ def build_line_data(points: Iterable[GridPoint], x_variable: str | None) -> Line
 	values = [point.sweep_values[variable] for point in point_list]
 	ordered = sorted(point_list, key=lambda point: point.sweep_values[variable]) if _is_numeric_values(values) else point_list
 	x_values = [point.sweep_values[variable] for point in ordered]
+	series = {
+		statistic: np.asarray([_statistic_value(point, statistic) for point in ordered], dtype=float)
+		for statistic in statistics
+	}
 	return LinePlotData(
 		x_variable=variable,
 		y_label=metric_name,
 		x_values=np.asarray(x_values, dtype=float if _is_numeric_values(x_values) else object),
-		y_values=np.asarray([point.metric_result.value for point in ordered], dtype=float),
+		y_values=series[statistics[0]],
+		series=series,
 	)
 
 
@@ -127,6 +163,7 @@ def build_heatmap_data(
 	points: Iterable[GridPoint],
 	x_variable: str | None,
 	y_variable: str | None,
+	statistic: str = "mean",
 ) -> HeatmapPlotData:
 	"""Build a y-by-x matrix, leaving absent coordinate pairs as NaN."""
 
@@ -146,7 +183,7 @@ def build_heatmap_data(
 	for point in point_list:
 		x_index = x_indices[point.sweep_values[x_name]]
 		y_index = y_indices[point.sweep_values[y_name]]
-		value_matrix[y_index, x_index] = point.metric_result.value
+		value_matrix[y_index, x_index] = _statistic_value(point, statistic)
 
 	return HeatmapPlotData(
 		x_variable=x_name,
@@ -155,6 +192,7 @@ def build_heatmap_data(
 		x_values=x_values,
 		y_values=y_values,
 		values=value_matrix,
+		statistic=statistic,
 	)
 
 
@@ -163,6 +201,7 @@ def build_faceted_heatmap_data(
 	x_variable: str | None,
 	y_variable: str | None,
 	facet_variables: Iterable[str],
+	statistic: str = "mean",
 ) -> FacetedHeatmapData:
 	"""Build one heatmap per unique combination of facet variables."""
 
@@ -179,9 +218,9 @@ def build_faceted_heatmap_data(
 		key = tuple(point.sweep_values[facet] for facet in facets)
 		groups.setdefault(key, []).append(point)
 
-	base = build_heatmap_data(point_list, x_variable, y_variable)
+	base = build_heatmap_data(point_list, x_variable, y_variable, statistic)
 	facet_data = {
-		key: build_heatmap_data(group, x_variable, y_variable)
+		key: build_heatmap_data(group, x_variable, y_variable, statistic)
 		for key, group in groups.items()
 	}
 	return FacetedHeatmapData(base=base, facet_variables=facets, facets=facet_data)
@@ -190,6 +229,7 @@ def build_faceted_heatmap_data(
 def build_parallel_coordinates_data(
 	points: Iterable[GridPoint],
 	color_variable: str | None = None,
+	statistic: str = "mean",
 ) -> ParallelCoordinatesData:
 	"""Build a rectangular matrix for a parallel-coordinates plot."""
 
@@ -206,8 +246,50 @@ def build_parallel_coordinates_data(
 			[[point.sweep_values[variable] for variable in variables] for point in point_list],
 			dtype=float,
 		),
-		metric_values=np.asarray([point.metric_result.value for point in point_list], dtype=float),
+		metric_values=np.asarray([_statistic_value(point, statistic) for point in point_list], dtype=float),
 		run_indices=np.asarray([point.run_indices[0] for point in point_list], dtype=int),
+		statistic=statistic,
+	)
+
+
+def build_bar_data(
+	points: Iterable[GridPoint],
+	x_variable: str | None,
+	statistics: tuple[str, ...],
+	facet_variables: Iterable[str] = (),
+) -> BarPlotData:
+	"""Build grouped statistic bars for each x category and facet."""
+
+	point_list = list(points)
+	x_name = _required_variable(x_variable, "x_variable")
+	if not point_list:
+		raise ValueError("Cannot build bar data from an empty grid")
+	if not statistics:
+		raise ValueError("At least one bar statistic is required")
+	facets = tuple(facet_variables)
+	if x_name in facets:
+		raise ValueError("Bar facet variables must differ from x")
+	groups: dict[tuple[float | str, ...], list[GridPoint]] = {}
+	for point in point_list:
+		key = tuple(point.sweep_values[name] for name in facets)
+		groups.setdefault(key, []).append(point)
+
+	facet_data: dict[tuple[float | str, ...], BarPanelData] = {}
+	for key, group in groups.items():
+		categories = _ordered_axis_values([point.sweep_values[x_name] for point in group])
+		category_indices = {value: index for index, value in enumerate(categories)}
+		values = np.full((len(statistics), len(categories)), np.nan)
+		for point in group:
+			category_index = category_indices[point.sweep_values[x_name]]
+			for statistic_index, statistic in enumerate(statistics):
+				values[statistic_index, category_index] = _statistic_value(point, statistic)
+		facet_data[key] = BarPanelData(categories=categories, values=values)
+	return BarPlotData(
+		x_variable=x_name,
+		metric_name=_metric_name(point_list),
+		statistics=statistics,
+		facet_variables=facets,
+		facets=facet_data,
 	)
 
 
@@ -222,6 +304,15 @@ def _metric_name(points: list[GridPoint]) -> str:
 	if len(names) != 1:
 		raise ValueError(f"Plot data contains multiple metrics: {names}")
 	return next(iter(names))
+
+
+def _statistic_value(point: GridPoint, statistic: str) -> float:
+	statistics = point.metric_result.statistics
+	if statistic in statistics:
+		return statistics[statistic]
+	if not statistics or statistic == point.metric_result.method:
+		return point.metric_result.value
+	return float("nan")
 
 
 def _is_numeric_values(values: list[float | str]) -> bool:
